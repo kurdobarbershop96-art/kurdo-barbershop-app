@@ -1399,6 +1399,13 @@ function viewOffers(){
   let html='<div class="screen-in">'+topbar(t().offersDiscounts,"home")+
     '<p class="subtitle" style="margin-top:-4px">Offers & Discounts</p>';
   const offers=activeOffers();
+  /* Special-offer packages also appear at the top of Offers */
+  const specialPkgs=DB.packages.filter(x=>x.active!==false&&/special offer|ئۆفەری تایبەت/i.test((x.name_en||"")+" "+(x.name_ku||"")));
+  html+=specialPkgs.map(x=>'<button class="card glass" data-act="book-item" data-arg="pkg:'+x.id+'" style="display:flex;gap:14px;align-items:center;width:100%;text-align:start;color:inherit;font:inherit;cursor:pointer">'+
+    '<span class="glass-icon" style="width:58px;height:58px;border-radius:18px">'+icon("percent",28)+'</span>'+
+    '<span style="flex:1"><span style="display:block;font-weight:800;font-size:18px">'+esc(localName(x,S.lang))+'</span>'+
+    '<span style="display:block;color:var(--dim);font-weight:700">'+esc(x["desc_"+S.lang]||x.desc_ku||"")+'</span></span>'+
+    '<span class="tag" style="font-size:16px;padding:6px 14px">'+fmtIQD(x.price_iqd)+'</span></button>').join("");
   if(offers.length){
     html+=offers.map(o=>{
       const svc=o.service_id?DB.services.find(s=>s.id===o.service_id):null;
