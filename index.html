@@ -503,7 +503,7 @@ pre.sql{background:#0a0906;border:1px solid var(--border);border-radius:16px;pad
    ════════════════════════════════════════════════════════════════ */
 const SUPABASE_URL = "https://ujsqfjhwmbcvionslhzk.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVqc3Fmamh3bWJjdmlvbnNsaHprIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg0MDUzODUsImV4cCI6MjExMzk4MTM4NX0.I3-vHMWRVMzY2ROj8gUTf60WEPYS_ntkUbVIYvzjPzo";
-const ADMIN_PASSWORD="770c357cf5f8cb8e8c33dd6591adaf6fa08fa7c619585d96"; /* وشەی نهێنی ئادمین — بیگۆڕە! Change it! */
+const ADMIN_PASSWORD="f9d34e256fa102e4326627592a27e17318d0b307b9f7a66b"; /* وشەی نهێنی ئادمین — بیگۆڕە! Change it! */
 
 /* Supabase setup SQL — also shown in Admin > Supabase Setup with a Copy button.
    هەمان SQL لە Admin > Supabase Setup هەیە بە دوگمەی کۆپیکردنەوە. */
@@ -684,6 +684,20 @@ const TABLES = ["customers","services","packages","offers","prizes","bookings",
 const DEMO_KEY = "kurdo_barbershop_demo_v1";
 const sb = (SUPABASE_URL && SUPABASE_ANON_KEY && window.supabase)
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+/* Secure API: customer/admin data is only served by the app-api Edge
+   Function after PIN/password verification on the server. */
+async function api(action,payload){
+  const res=await fetch(SUPABASE_URL+"/functions/v1/app-api",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","apikey":SUPABASE_ANON_KEY,
+      "Authorization":"Bearer "+SUPABASE_ANON_KEY,
+      "x-customer-token":localStorage.getItem("kurdo_cust_token")||"",
+      "x-admin-token":localStorage.getItem("kurdo_admin_token")||""},
+    body:JSON.stringify(Object.assign({action},payload||{}))});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok) throw new Error(data.error||("HTTP "+res.status));
+  return data;
+}
 let DB = seedDB();
 let dbReady = false, dbError = "";
 
@@ -698,11 +712,8 @@ function demoLoad(){
 async function dbLoadAll(){
   if(!sb){ demoLoad(); dbReady=true; return; }
   try{
-    for(const t of TABLES){
-      const { data, error } = await sb.from(t).select("*");
-      if(error) throw error;
-      DB[t] = data || [];
-    }
+    const { data } = await api("load",{admin:!!(typeof S!=="undefined"&&S.admin)});
+    for(const t of TABLES) DB[t] = data[t] || [];
     dbReady = true;
   }catch(e){
     dbError = (e && e.message) || String(e);
@@ -714,8 +725,7 @@ async function dbInsert(table,row){
     const r = Object.assign({ id: uid(), created_at: new Date().toISOString() }, row);
     DB[table].push(r); demoSave(); return r;
   }
-  const { data, error } = await sb.from(table).insert(row).select().single();
-  if(error) throw error;
+  const { row:data } = await api("write",{op:"insert",table,row});
   DB[table].push(data); return data;
 }
 async function dbUpdate(table,id,patch){
@@ -724,16 +734,14 @@ async function dbUpdate(table,id,patch){
     if(r) Object.assign(r,patch);
     demoSave(); return r;
   }
-  const { data, error } = await sb.from(table).update(patch).eq("id",id).select().single();
-  if(error) throw error;
+  const { row:data } = await api("write",{op:"update",table,id,patch});
   const i = DB[table].findIndex(x=>x.id===id);
   if(i>=0) DB[table][i]=data;
   return data;
 }
 async function dbDelete(table,id){
   if(!sb){ DB[table]=DB[table].filter(x=>x.id!==id); demoSave(); return; }
-  const { error } = await sb.from(table).delete().eq("id",id);
-  if(error) throw error;
+  await api("write",{op:"delete",table,id});
   DB[table]=DB[table].filter(x=>x.id!==id);
 }
 function getSetting(key,fallback){
@@ -746,8 +754,7 @@ async function setSetting(key,value){
     if(row) row.value=value; else DB.settings.push({key,value});
     demoSave(); return;
   }
-  const { error } = await sb.from("settings").upsert({key,value});
-  if(error) throw error;
+  await api("write",{op:"insert",table:"settings",row:{key,value}});
   if(row) row.value=value; else DB.settings.push({key,value});
 }
 function slotTimes(){
@@ -824,7 +831,7 @@ async function registerPushToken(token){
     if(!sb) return;
     const tk=token||(window.KurdoPush&&window.KurdoPush.getToken?window.KurdoPush.getToken():"");
     if(!tk) return;
-    await sb.from("push_tokens").upsert({token:tk,phone:S.authPhone||null,platform:"android",updated_at:new Date().toISOString()});
+    await api("push_register",{token:tk});
   }catch(e){}
 }
 window.__kurdoPushToken=function(token){ registerPushToken(token); };
@@ -833,7 +840,8 @@ async function sendPushAnnouncement(title,body){
     if(!SUPABASE_URL||!SUPABASE_ANON_KEY) return;
     await fetch(SUPABASE_URL+"/functions/v1/send-push",{
       method:"POST",
-      headers:{"Content-Type":"application/json","apikey":SUPABASE_ANON_KEY,"Authorization":"Bearer "+SUPABASE_ANON_KEY},
+      headers:{"Content-Type":"application/json","apikey":SUPABASE_ANON_KEY,"Authorization":"Bearer "+SUPABASE_ANON_KEY,
+        "x-admin-token":localStorage.getItem("kurdo_admin_token")||""},
       body:JSON.stringify({title,body})
     });
   }catch(e){}
@@ -870,6 +878,7 @@ const winsOf   = phone => DB.prize_wins.filter(w=>w.customer_phone===phone).sort
 const bookingsOf = phone => DB.bookings.filter(b=>b.customer_phone===phone).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
 const unreadNotifs = () => DB.notifications.filter(n=>!n.is_read).length;
 async function notifyAdmin(type,booking){
+  if(sb) return; /* created on the server with the booking */
   try{
     await dbInsert("notifications",{
       type, booking_code:booking.code||"",
@@ -1354,7 +1363,7 @@ async function submitBooking(){
     /* No double booking: re-check fresh data, DB unique index is the final guard */
     if(sb) await dbLoadAll();
     if(takenSlots(b.date).has(b.time)){ b.error=t().slotTaken+" — "+t().slotTakenHint; b.step=2; b.time=""; render(); return; }
-    await ensureCustomer(b.name,phone,"+"+b.country.dial);
+    if(!sb) await ensureCustomer(b.name,phone,"+"+b.country.dial);
     const bk=await dbInsert("bookings",{
       code,
       service_id:b.isPackage?null:b.item.id,
@@ -1362,7 +1371,7 @@ async function submitBooking(){
       service_name:localName(b.item,S.lang),
       customer_name:b.name, customer_phone:phone,
       date:b.date, time:b.time,
-      price_iqd:p.price, duration_min:b.item.duration_min,
+      price_iqd:p.price, duration_min:b.item.duration_min, lang:S.lang,
       status:"confirmed"
     });
     await notifyAdmin("booking_created",bk);
@@ -1370,7 +1379,7 @@ async function submitBooking(){
     render(); pushNav(false);
   }catch(e){
     const msg=String((e&&e.message)||e);
-    if(/duplicate|unique|bookings_active_slot/i.test(msg)){
+    if(/duplicate|unique|bookings_active_slot|slot_taken/i.test(msg)){
       b.error=t().slotTaken+" — "+t().slotTakenHint; b.step=2; b.time="";
     }else{
       b.error=t().error+": "+msg;
@@ -1486,6 +1495,24 @@ async function spinWheel(){
     .sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)))[0];
   if(!credit){ toast(t().noPlays+" — "+t().earnPlayHint); render(); return; }
   const prizes=activePrizes();
+  if(sb){
+    let result;
+    try{ result=await api("spin",{lang:S.lang}); }
+    catch(e){ toast(/no_plays/.test(e.message)?t().noPlays:t().error+": "+e.message); await dbLoadAll(); render(); return; }
+    const idx=Math.max(0,prizes.findIndex(p=>p.id===result.prize_id));
+    S.spinning=true; S.lastWin=null; render();
+    const seg2=360/prizes.length;
+    const target2=360*6+(360-idx*seg2)+(Math.random()*seg2*0.5-seg2*0.25);
+    S.wheelRot+=target2-(S.wheelRot%360);
+    const wheel2=$("#wheel");
+    if(wheel2) wheel2.style.transform="rotate("+S.wheelRot+"deg)";
+    setTimeout(async()=>{
+      S.spinning=false; S.lastWin=result.win;
+      await dbLoadAll(); render(); confetti();
+      toast(t().youWon+" "+result.win.prize_name);
+    },5400);
+    return;
+  }
   if(!prizes.length){ toast(t().prizeComingSoon); return; }
   /* Weighted random prize */
   const total=prizes.reduce((s,p)=>s+Math.max(1,Number(p.weight)||1),0);
@@ -1629,7 +1656,25 @@ async function authLogin(){
   authForm.error="";
   if(!validPhone(phone)){ authForm.error=t().invalidPhone; render(); return; }
   if(pinLocked(phone)){ authForm.error=t().pinLocked; render(); return; }
-  if(sb) await dbLoadAll();
+  if(sb){
+    try{
+      const r=await api("customer_login",{phone,pin});
+      localStorage.setItem("kurdo_cust_token",r.token);
+      S.authPhone=phone; localStorage.setItem("kurdo_session",phone);
+      await dbLoadAll(); pinOk(phone);
+      toast(t().welcomeBack+", "+r.customer.name);
+      go("home","home");
+    }catch(e){
+      const m=String(e.message||e);
+      if(/wrong_pin/.test(m)){ pinFail(phone); authForm.error=pinLocked(phone)?t().pinLocked:t().wrongPin; }
+      else if(/no_account/.test(m)) authForm.error=t().noAccountYet;
+      else if(/no_pin/.test(m)) authForm.error=t().noPinYet;
+      else if(/locked/.test(m)) authForm.error=t().pinLocked;
+      else authForm.error=t().error+": "+m;
+      render();
+    }
+    return;
+  }
   const c=customerByPhone(phone);
   if(!c){ authForm.error=t().noAccountYet; render(); return; }
   if(!c.pin_hash){ authForm.error=t().noPinYet; render(); return; }
@@ -1655,7 +1700,24 @@ async function authRegister(){
   if(!validPhone(phone)){ authForm.error=t().invalidPhone; render(); return; }
   if(!/^\d{4,6}$/.test(pin)){ authForm.error=t().pinTooShort; render(); return; }
   if(pin!==pin2){ authForm.error=t().pinMismatch; render(); return; }
-  if(sb) await dbLoadAll();
+  if(sb){
+    try{
+      const r=await api("customer_register",{name,phone,pin,claim,countryCode:"+"+authForm.country.dial});
+      localStorage.setItem("kurdo_cust_token",r.token);
+      S.authPhone=phone; localStorage.setItem("kurdo_session",phone);
+      await dbLoadAll();
+      toast(t().registered+" — "+name);
+      go("offers","home");
+    }catch(e){
+      const m=String(e.message||e);
+      if(/account_exists/.test(m)) authForm.error=t().accountExistsPin;
+      else if(/claim_required/.test(m)) authForm.error=t().claimCodeRequired;
+      else if(/claim_invalid/.test(m)) authForm.error=t().claimCodeInvalid;
+      else authForm.error=t().error+": "+m;
+      render();
+    }
+    return;
+  }
   let c=customerByPhone(phone);
   if(c&&c.pin_hash){ authForm.error=t().accountExistsPin; render(); return; }
   const hasHistory=c&&(bookingsOf(phone).length||DB.loyalty_stamps.some(s=>s.customer_phone===phone)||DB.prize_wins.some(w=>w.customer_phone===phone));
@@ -2164,7 +2226,7 @@ async function handleAct(act,arg,el){
     case "auth-login": await authLogin(); break;
     case "auth-register": await authRegister(); break;
     case "logout":
-      S.authPhone=""; localStorage.removeItem("kurdo_session"); S.lastWin=null;
+      S.authPhone=""; localStorage.removeItem("kurdo_session"); localStorage.removeItem("kurdo_cust_token"); S.lastWin=null;
       toast(t().logout); go("home","home"); break;
     case "change-pin": openChangePin(); break;
     case "change-pin-save": {
@@ -2172,6 +2234,13 @@ async function handleAct(act,arg,el){
       const oldPin=($("#cp-old")||{}).value||"", newPin=($("#cp-new")||{}).value||"", newPin2=($("#cp-new2")||{}).value||"";
       const errBox=$("#pin-err");
       const fail=m=>{ if(errBox) errBox.innerHTML='<div class="err">'+esc(m)+'</div>'; };
+      if(sb){
+        if(!/^\d{4,6}$/.test(newPin)){ fail(t().pinTooShort); break; }
+        if(newPin!==newPin2){ fail(t().pinMismatch); break; }
+        try{ await api("customer_change_pin",{oldPin,newPin}); closeModal(); toast(t().pinChanged); render(); }
+        catch(e){ fail(/wrong_pin/.test(e.message)?t().wrongPin:t().error+": "+e.message); }
+        break;
+      }
       if(await hashPin(oldPin,c.pin_salt||"")!==c.pin_hash){ fail(t().wrongPin); break; }
       if(!/^\d{4,6}$/.test(newPin)){ fail(t().pinTooShort); break; }
       if(newPin!==newPin2){ fail(t().pinMismatch); break; }
@@ -2228,12 +2297,20 @@ async function handleAct(act,arg,el){
     /* Admin */
     case "admin-login": {
       const pw=($("#admin-pw")||{}).value||"";
-      if(sb) await dbLoadAll();
+      if(sb){
+        try{
+          const r=await api("admin_login",{password:pw});
+          localStorage.setItem("kurdo_admin_token",r.token);
+          S.admin=true; adminForm.error="";
+          await dbLoadAll(); render();
+        }catch(e){ adminForm.error=/locked/.test(e.message)?t().pinLocked:t().wrongPassword; render(); }
+        break;
+      }
       if(await adminPasswordOk(pw)){ S.admin=true; adminForm.error=""; render(); }
       else{ adminForm.error=t().wrongPassword; render(); }
       break;
     }
-    case "admin-logout": S.admin=false; go("home","home"); break;
+    case "admin-logout": S.admin=false; localStorage.removeItem("kurdo_admin_token"); go("home","home"); break;
     case "admin-tab": S.adminTab=arg; render(); pushNav(false); break;
     case "admin-refresh": if(sb) await dbLoadAll(); render(); toast(t().saved); break;
     case "notif-read": await dbUpdate("notifications",arg,{is_read:true}); render(); break;
@@ -2363,6 +2440,12 @@ async function handleAct(act,arg,el){
     }
     case "admin-change-pw": {
       const oldPw=($("#pw-old")||{}).value||"", newPw=($("#pw-new")||{}).value||"";
+      if(sb){
+        if(newPw.length<6){ toast(t().pinTooShort); break; }
+        try{ await api("admin_change_pw",{oldPassword:oldPw,newPassword:newPw}); toast(t().passwordChanged); render(); }
+        catch(e){ toast(/wrong_password/.test(e.message)?t().wrongPassword:t().error+": "+e.message); }
+        break;
+      }
       if(!(await adminPasswordOk(oldPw))){ toast(t().wrongPassword); break; }
       if(newPw.length<6){ toast(t().pinTooShort); break; }
       const salt=uid();
@@ -2385,8 +2468,7 @@ async function handleAct(act,arg,el){
       if(!sb){ if(box) box.innerHTML='<div class="note-gold">'+esc(t().demoMode)+'</div>'; break; }
       if(box) box.innerHTML='<div class="spin-load"></div>';
       try{
-        const { error }=await sb.from("settings").select("key").limit(1);
-        if(error) throw error;
+        await api("load",{});
         await dbLoadAll();
         if(box) box.innerHTML='<div class="note-green">'+esc(t().connectionOk)+'</div>';
         toast(t().connectionOk);
@@ -2426,6 +2508,9 @@ document.addEventListener("keydown",e=>{
   applyLang();
   pushNav(true);
   render(); /* splash */
+  if(sb&&S.authPhone&&!localStorage.getItem("kurdo_cust_token")){
+    S.authPhone=""; localStorage.removeItem("kurdo_session");
+  }
   await dbLoadAll();
   if(S.authPhone&&!customerByPhone(S.authPhone)){
     /* session phone not in this database (e.g. demo reset) */
@@ -2458,7 +2543,6 @@ Minimum version required to store current data is: `+i+`.
 `;if(typeof r==="function")r(null,g);return g}});var Qe=d(function(Jr){var Kr=Ft(),O=Ve(),ot=Je(),je=Ge();function bt(n,t,e,r,o){let i=[].slice.call(arguments,1),s=i.length,u=typeof i[s-1]==="function";if(!u&&!Kr())throw Error("Callback required as last argument");if(u){if(s<2)throw Error("Too few arguments provided");if(s===2)o=e,e=t,t=r=void 0;else if(s===3)if(t.getContext&&typeof o>"u")o=r,r=void 0;else o=r,r=e,e=t,t=void 0}else{if(s<1)throw Error("Too few arguments provided");if(s===1)e=t,t=r=void 0;else if(s===2&&!t.getContext)r=e,e=t,t=void 0;return new Promise(function(c,a){try{let f=O.create(e,r);c(n(f,t,r))}catch(f){a(f)}})}try{let c=O.create(e,r);o(null,n(c,t,r))}catch(c){o(c)}}Jr.create=O.create;Jr.toCanvas=bt.bind(null,ot.render);Jr.toDataURL=bt.bind(null,ot.renderToDataURL);Jr.toString=bt.bind(null,function(n,t,e){return je.render(n,e)})});var Ze=rn(Qe());window.QRCode=Ze.default;
 
 </script>
-
 <script>
 /* Kurdo Barbershop PWA: install hint (iPhone) + web push subscription */
 (function(){
