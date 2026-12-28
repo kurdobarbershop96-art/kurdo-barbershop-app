@@ -1098,12 +1098,17 @@ function renderDrawer(){
     ["bookings","ticket",t().myBookings,c?String(bookingsOf(c.phone).filter(b=>b.status==="confirmed"&&b.date>=baghdadNow().date).length):""],
     ["profile","user",t().myProfile,c?String(playsOf(c.phone))+" 🎁":""],
     ["language","globe",t().language,""],
-    ["contact","pin",t().contactLocation,""],
-    ["admin","gear",t().adminPanel,S.admin&&unreadNotifs()?String(unreadNotifs()):""]
+    ["contact","pin",t().contactLocation,""]
   ];
+  /* Admin entry is hidden from customers: it only appears in the menu
+     on the owner's own device, after he has signed in as admin there.
+     First access: tap the logo on Home 5 times. */
+  if(S.admin||localStorage.getItem("kurdo_admin_device")==="1"){
+    items.push(["admin","gear",t().adminPanel,S.admin&&unreadNotifs()?String(unreadNotifs()):""]);
+  }
   $("#drawer").innerHTML =
     '<div style="text-align:center;margin-bottom:18px">'+
-      '<img src="'+ASSETS.logo+'" alt="Kurdo Barbershop" class="logo-round" style="width:118px;height:118px">'+
+       '<img src="'+ASSETS.logo+'" alt="Kurdo Barbershop" class="logo-round" data-act="logo-tap" style="width:118px;height:118px">'+
       '<div class="font-display gold-text" style="font-size:27px;margin-top:12px">Kurdo Barbershop</div>'+
       '<div style="color:var(--dim);font-weight:700;margin-top:4px">'+(c?esc(t().welcomeBack)+", "+esc(c.name):esc(t().guestHello))+'</div>'+
       (c?'<div style="margin-top:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><span class="tag">'+icon("stamp",14)+' '+stampsOf(c.phone)+'/10</span><span class="tag">'+icon("gift",14)+' '+playsOf(c.phone)+' '+esc(t().playsAvailable)+'</span></div>'
@@ -1177,7 +1182,7 @@ function viewHome(){
     '<div style="flex:1"></div>'+
     '<button class="icon-btn glass" data-act="go" data-arg="bookings" aria-label="'+esc(t().notifications)+'">'+icon("bell",24)+((S.admin&&unreadNotifs())?'<span class="badge">'+unreadNotifs()+'</span>':(getAnnouncement()&&!announcementSeen(getAnnouncement())?'<span class="badge">1</span>':''))+'</button></div>'+
     '<div style="text-align:center">'+
-      '<img src="'+ASSETS.logo+'" alt="Kurdo Barbershop" class="logo-round" style="width:158px;height:158px">'+
+       '<img src="'+ASSETS.logo+'" alt="Kurdo Barbershop" class="logo-round" data-act="logo-tap" style="width:158px;height:158px">'+
       '<div class="font-display" style="font-size:35px;margin-top:14px">Kurdo Barbershop</div>'+
       '<div style="color:var(--dim);font-weight:700">'+esc(t().tagline)+'</div>'+
       (c?'<div style="margin-top:8px;font-weight:800;color:var(--gold2)">'+esc(t().hello)+", "+esc(c.name)+'</div>':"")+
@@ -1633,8 +1638,6 @@ function viewProfile(){
     '<button class="menu-item" data-act="go" data-arg="language"><span class="glass-icon">'+icon("globe",22)+'</span>'+esc(t().language)+'</button>'+
     '<button class="menu-item" data-act="logout" style="color:#ffb3b3"><span class="glass-icon">'+icon("logout",22)+'</span>'+esc(t().logout)+'</button>';
   }
-  html+='<button class="menu-item" data-act="go" data-arg="admin" style="margin-top:18px"><span class="glass-icon">'+icon("gear",22)+'</span>'+esc(t().adminPanel)+
-    (S.admin&&unreadNotifs()?'<span class="cnt">'+unreadNotifs()+'</span>':"")+'</button>';
   return html+'</div>';
 }
 function pinLocked(phone){
@@ -2155,6 +2158,12 @@ async function handleAct(act,arg,el){
     }
     case "tab": go(arg,arg); break;
     case "menu": openDrawer(); break;
+    case "logo-tap": {
+      const now=Date.now();
+      S.logoTaps=(S.logoTaps||[]).filter(x=>now-x<2500); S.logoTaps.push(now);
+      if(S.logoTaps.length>=5){ S.logoTaps=[]; closeDrawer(); go("admin",S.tab); }
+      break;
+    }
     case "menu-go": {
       closeDrawer();
       if(arg==="packages"){ S.styleChip="packages"; go("styles","styles"); }
@@ -2301,12 +2310,13 @@ async function handleAct(act,arg,el){
         try{
           const r=await api("admin_login",{password:pw});
           localStorage.setItem("kurdo_admin_token",r.token);
+          localStorage.setItem("kurdo_admin_device","1");
           S.admin=true; adminForm.error="";
           await dbLoadAll(); render();
         }catch(e){ adminForm.error=/locked/.test(e.message)?t().pinLocked:t().wrongPassword; render(); }
         break;
       }
-      if(await adminPasswordOk(pw)){ S.admin=true; adminForm.error=""; render(); }
+      if(await adminPasswordOk(pw)){ S.admin=true; localStorage.setItem("kurdo_admin_device","1"); adminForm.error=""; render(); }
       else{ adminForm.error=t().wrongPassword; render(); }
       break;
     }
@@ -2479,6 +2489,57 @@ async function handleAct(act,arg,el){
     }
   }
 }
+/* Pull down to refresh */
+(function(){
+  let startY=0,pulling=false,refreshing=false,ind=null;
+  function indicator(){
+    if(!ind){
+      ind=document.createElement("div");
+      ind.id="ptr-indicator";
+      ind.innerHTML='<div class="ptr-ring"></div>';
+      ind.style.cssText="position:fixed;top:0;left:50%;transform:translate(-50%,-70px);z-index:200;width:52px;height:52px;border-radius:50%;background:rgba(20,16,8,.82);border:1.5px solid rgba(212,175,55,.75);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 30px rgba(0,0,0,.5);transition:transform .25s ease";
+      const ring=ind.querySelector(".ptr-ring");
+      ring.style.cssText="width:24px;height:24px;border-radius:50%;border:3px solid rgba(212,175,55,.25);border-top-color:#d4af37";
+      document.body.appendChild(ind);
+    }
+    return ind;
+  }
+  document.addEventListener("touchstart",e=>{
+    if(refreshing||window.scrollY>0) return;
+    if(document.querySelector(".modal-wrap")||document.querySelector("#drawer-wrap.open")) return;
+    startY=e.touches[0].clientY; pulling=true;
+  },{passive:true});
+  document.addEventListener("touchmove",e=>{
+    if(!pulling||refreshing) return;
+    const dy=e.touches[0].clientY-startY;
+    if(dy<=0||window.scrollY>0){ indicator().style.transform="translate(-50%,-70px)"; return; }
+    const shown=Math.min(dy*0.55,86);
+    const el=indicator();
+    el.style.transition="none";
+    el.style.transform="translate(-50%,"+(shown-56)+"px)";
+    el.querySelector(".ptr-ring").style.transform="rotate("+(dy*2.2)+"deg)";
+  },{passive:true});
+  document.addEventListener("touchend",async e=>{
+    if(!pulling) return; pulling=false;
+    const dy=e.changedTouches[0].clientY-startY;
+    const el=indicator(); el.style.transition="transform .25s ease";
+    if(dy>110&&window.scrollY<=0&&!refreshing){
+      refreshing=true;
+      el.style.transform="translate(-50%,18px)";
+      const ring=el.querySelector(".ptr-ring");
+      ring.style.animation="ptr-spin .7s linear infinite";
+      try{ await dbLoadAll(); render(); maybeAnnounce(); }catch(err){}
+      ring.style.animation="";
+      el.style.transform="translate(-50%,-70px)";
+      refreshing=false;
+    }else{
+      el.style.transform="translate(-50%,-70px)";
+    }
+  },{passive:true});
+  const st=document.createElement("style");
+  st.textContent="@keyframes ptr-spin{to{transform:rotate(360deg)}}";
+  document.head.appendChild(st);
+})();
 document.addEventListener("click",e=>{
   const el=e.target.closest("[data-act]");
   if(el){ handleAct(el.dataset.act,el.dataset.arg||"",el); return; }
