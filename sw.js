@@ -1,6 +1,6 @@
 /* Kurdo Barbershop service worker: web push + fresh app shell
-   cache: kurdo-v115-20261230 */
-const CACHE = "kurdo-v115-20261230";
+   cache: kurdo-v116-20261231 */
+const CACHE = "kurdo-v116-20261231";
 self.addEventListener("install",e=>{self.skipWaiting();});
 self.addEventListener("activate",e=>{e.waitUntil(clients.claim());});
 self.addEventListener("fetch",e=>{
