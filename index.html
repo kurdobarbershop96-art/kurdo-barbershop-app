@@ -1337,7 +1337,19 @@ function renderDrawer(){
 function openDrawer(){ renderDrawer(); $("#drawer-wrap").classList.add("open"); }
 function closeDrawer(){ $("#drawer-wrap").classList.remove("open"); }
 
+/* v1.20 form-interaction fix: the 30s auto-refresh must never wipe
+   in-progress typing. formDirty is set on real typing (state-backed
+   search boxes excluded) and cleared by every render(). */
+let formDirty=false;
+function userIsEditing(){
+  const ae=document.activeElement;
+  return formDirty
+    || !!document.querySelector("#modal-root .modal-wrap")
+    || $("#drawer-wrap").classList.contains("open")
+    || !!(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT"||ae.isContentEditable));
+}
 function render(){
+  formDirty=false;
   applyLang();
   const app=$("#app");
   let html="";
@@ -2211,8 +2223,46 @@ async function authRegister(){
 }
 
 /* ── Modals ─────────────────────────────────────────────────── */
-function openModal(html,cls){ $("#modal-root").innerHTML='<div class="modal-wrap'+(cls?" "+cls:"")+'" data-act="modal-bg"><div class="modal screen-in'+(cls==="exit-wrap"?" exit-card":"")+'">'+html+'</div></div>'; }
-function closeModal(){ $("#modal-root").innerHTML=""; }
+/* v1.20: the backdrop carries no data-act. Previously data-act="modal-bg"
+   on .modal-wrap meant tapping ANY field inside the modal resolved via
+   closest("[data-act]") to the wrap and closed the form — Mnawar could
+   not type a barber's name. Only a tap whose target IS the wrap itself
+   (the dim background) dismisses; see the document click handler. */
+let pickerState=null, pickerOptions=[], modalStack=[];
+function openModal(html,cls){ $("#modal-root").innerHTML='<div class="modal-wrap'+(cls?" "+cls:"")+'"><div class="modal screen-in'+(cls==="exit-wrap"?" exit-card":"")+'">'+html+'</div></div>'; }
+function closeModal(){ modalStack=[]; pickerState=null; pickerOptions=[]; $("#modal-root").innerHTML=""; }
+/* Snapshot/restore an editor modal under the picker sheet, including
+   typed values and chosen photo files (innerHTML alone loses both). */
+function snapshotModal(){
+  const root=$("#modal-root"), values={}, files={};
+  root.querySelectorAll("input,textarea,select").forEach(el=>{
+    if(!el.id) return;
+    if(el.type==="file"){ if(el.files&&el.files.length) files[el.id]=[...el.files]; }
+    else if(el.type==="checkbox"||el.type==="radio") values[el.id]={checked:el.checked};
+    else values[el.id]={value:el.value};
+  });
+  return {html:root.innerHTML,values,files};
+}
+function restoreModal(){
+  if(!modalStack.length) return false;
+  const snap=modalStack.pop(), root=$("#modal-root");
+  root.innerHTML=snap.html;
+  Object.entries(snap.values).forEach(([id,v])=>{
+    const el=document.getElementById(id); if(!el) return;
+    if("checked" in v) el.checked=v.checked; else el.value=v.value;
+  });
+  Object.entries(snap.files).forEach(([id,list])=>{
+    const el=document.getElementById(id); if(!el) return;
+    try{ const dt=new DataTransfer(); list.forEach(f=>dt.items.add(f)); el.files=dt.files; }catch(e){}
+  });
+  return true;
+}
+/* Backdrop tap / Close button: a picker sheet returns to the editor
+   underneath instead of throwing the whole form away. */
+function dismissModal(){
+  if(pickerState&&restoreModal()){ pickerState=null; pickerOptions=[]; return; }
+  closeModal();
+}
 let countryTarget=null;
 function openCountryPicker(prefix){
   countryTarget=prefix;
@@ -2979,8 +3029,9 @@ function nameFields(item,prefix){
     '<input class="input" id="f-'+prefix+'-'+l+'" value="'+esc(item?item[prefix+"_"+l]||"":"")+'"></div>').join("");
 }
 
-/* In-app picker (bottom sheet) — replaces native select dropdowns */
-let pickerState=null;
+/* In-app picker (bottom sheet) — replaces native select dropdowns.
+   pickerState/pickerOptions/modalStack are declared with the modal
+   helpers above; the sheet stacks over an open editor modal. */
 function pickerField(id,label,value,options){
   const cur=options.find(o=>String(o[0])===String(value))||options[0]||["",""];
   return '<div class="field"><label>'+esc(label)+'</label>'+
@@ -2993,6 +3044,8 @@ function openPicker(id){
   const box=document.getElementById(id+"-opts"); if(!box) return;
   const cur=(document.getElementById(id)||{}).value||"";
   pickerState=id;
+  pickerOptions=[...box.children].map(el=>({v:el.dataset.v,label:el.textContent}));
+  if(document.querySelector("#modal-root .modal-wrap")) modalStack.push(snapshotModal());
   openModal('<h3>'+esc(t().chooseLanguage==="Choose Language"?"":t().continue)+'</h3>'+
     [...box.children].map(el=>'<button class="picker-opt'+(el.dataset.v===cur?" sel":"")+'" data-act="picker-pick" data-arg="'+esc(el.dataset.v)+'">'+esc(el.textContent)+(el.dataset.v===cur?'<span class="check">'+icon("check",22)+'</span>':"")+'</button>').join("")+
     '<button class="btn-ghost cta" data-act="modal-close" style="margin-top:6px">'+esc(t().close)+'</button>');
@@ -3166,14 +3219,18 @@ async function handleAct(act,arg,el){
     case "picker-open": openPicker(arg); break;
     case "picker-pick": {
       if(pickerState){
-        const inp=document.getElementById(pickerState);
-        const box=document.getElementById(pickerState+"-opts");
-        const opt=box?[...box.children].find(el=>el.dataset.v===arg):null;
+        const id=pickerState;
+        const opt=pickerOptions.find(o=>o.v===arg);
+        /* Return to the editor underneath (typed values restored),
+           then write the choice into its hidden field + label. */
+        if(!restoreModal()) closeModal();
+        pickerState=null; pickerOptions=[];
+        const inp=document.getElementById(id);
         if(inp) inp.value=arg;
-        const lbl=document.getElementById(pickerState+"-label");
-        if(lbl&&opt) lbl.textContent=opt.textContent;
-      }
-      closeModal(); break;
+        const lbl=document.getElementById(id+"-label");
+        if(lbl&&opt) lbl.textContent=opt.label;
+      } else closeModal();
+      break;
     }
     case "share-shop": {
       const shop=shopById(arg); if(!shop) break;
@@ -3299,7 +3356,7 @@ async function handleAct(act,arg,el){
       closeModal(); render();
       break;
     }
-    case "modal-close": closeModal(); break;
+    case "modal-close": dismissModal(); break;
     case "exit-app": exitApp(); break;
     case "ann-open": showAnnouncement(); break;
     case "ann-ok": {
@@ -3328,7 +3385,7 @@ async function handleAct(act,arg,el){
       }catch(e){ toast(t().error+": "+((e&&e.message)||e)); }
       break;
     }
-    case "modal-bg": if(el.classList.contains("modal-wrap")) closeModal(); break;
+    case "modal-bg": dismissModal(); break; /* legacy; backdrop taps are handled in the click listener */
     case "confirm-yes": { const cb=confirmCb; confirmCb=null; closeModal(); if(cb) await cb(); break; }
 
     /* Multi-shop */
@@ -3682,6 +3739,9 @@ async function handleAct(act,arg,el){
   document.head.appendChild(st);
 })();
 document.addEventListener("click",e=>{
+  /* v1.20: only a tap on the dim backdrop itself closes a modal.
+     Taps on fields/buttons inside .modal must never resolve to it. */
+  if(e.target.classList&&e.target.classList.contains("modal-wrap")){ dismissModal(); return; }
   const el=e.target.closest("[data-act]");
   if(el){ handleAct(el.dataset.act,el.dataset.arg||"",el); return; }
   if(e.target.id==="drawer-bg") closeDrawer();
@@ -3691,6 +3751,7 @@ document.addEventListener("change",e=>{
   if(e.target.id==="block-day"){ S.adminDay=e.target.value; render(); }
 });
 document.addEventListener("input",e=>{
+  if(e.target.id!=="home-search"&&e.target.id!=="admin-search"&&e.target.id!=="country-search") formDirty=true;
   if(e.target.id==="home-search"){
     S.homeQuery=e.target.value;
     const box=$("#home-services");
@@ -3772,8 +3833,14 @@ document.addEventListener("keydown",e=>{
       const before=unreadNotifs();
       await dbLoadAll();
       if(S.admin&&unreadNotifs()>before) toast(t().newBooking+" ("+unreadNotifs()+")");
-      if(["admin","home","owner","shop"].includes(S.screen)) render();
-      maybeAnnounce();
+      /* v1.20: never re-render over an open modal/drawer or a field
+         being typed in — that wiped in-progress form text. Data and
+         the badge above still update; the screen catches up on the
+         next tick after editing ends. */
+      if(!userIsEditing()){
+        if(["admin","home","owner","shop"].includes(S.screen)) render();
+        maybeAnnounce();
+      }
     },30000);
   }
 })();
